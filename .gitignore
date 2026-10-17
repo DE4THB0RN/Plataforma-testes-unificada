@@ -1,0 +1,12 @@
+/.pytest_cache
+/.venv
+/data/Star ID Histogram/*
+/data/Star ID Position/*
+/data/Star Tracker False Stars/*
+/data/Star Tracker Grid Size/*
+/data/Star Tracker Magnitude/*
+/data/Star Tracker Position/*
+/data/output.csv
+../*/__pycache__
+/tests
+*.o

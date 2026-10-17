@@ -1,0 +1,15 @@
+%YAML 1.2
+---
+ref_db_filename: "config/database/ref_db.bin"
+ref_db_rows: 4397
+ref_db_cols: 5
+lut_db_filename: "config/database/lut_db.bin"
+lut_nn_db_filename: "config/database/lut_nn_db.bin"
+lut_db_rows: 576
+lut_db_cols: 1667
+bin_db_filename: "config/database/bin_db.bin"
+bin_db_rows: 4397
+bin_db_cols: 9
+index_filename: "config/database/index.bin"
+index_size: 6465
+index_multiplier: 65536

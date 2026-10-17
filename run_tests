@@ -1,0 +1,121 @@
+#!/usr/bin/env -S python3
+#!/usr/bin/env -S python3 -i
+
+# Copyright 2019 Victor Hugo Schulz
+
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+
+#     http://www.apache.org/licenses/LICENSE-2.0
+
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import sys
+import argparse
+
+sys.path.append("src/data_processing")
+
+from src.data_processing.data_processing import *
+
+def grid_duts():
+    return [ConfigDut(dut_name="STAR_ID_GRID", gp_alg_variation="REFERENCE",
+                      dut_identifier="Grid Reference"),
+            ConfigDut(dut_name="STAR_ID_GRID", gp_alg_variation="BINARY",
+                      gp_nn_error_angle=0.0005, dut_identifier="Grid Binary e=0.5mrad"),
+            ConfigDut(dut_name="STAR_ID_GRID", gp_alg_variation="BINARY",
+                      gp_nn_error_angle=0.0010, dut_identifier="Grid Binary e=1.0mrad")]
+
+def tracker_duts():
+    return [ConfigDut(dut_name="STAR_TRACKER", gp_alg_variation="REFERENCE",
+                      dut_identifier="Tracker Reference"),
+            ConfigDut(dut_name="STAR_TRACKER", gp_alg_variation="BINARY",
+                      gp_nn_error_angle=0.0005, dut_identifier="Tracker Binary e=0.5mrad"),
+            ConfigDut(dut_name="STAR_TRACKER", gp_alg_variation="BINARY",
+                      gp_nn_error_angle=0.0010, dut_identifier="Tracker Binary e=1.0mrad")]
+
+def make_duts(algorithm):
+    if algorithm == "grid":
+        return grid_duts()
+    if algorithm == "mpa":
+        return [ConfigDut(dut_name="STAR_ID_MPA", dut_identifier="MPA")]
+    if algorithm == "triangle":
+        return [ConfigDut(dut_name="STAR_ID_TRIANGLE", dut_identifier="Triangle")]
+    raise ValueError("Unknown identification algorithm: " + algorithm)
+
+def run_identification_tests(algorithm, selected_sweeps):
+    algorithms = identify_algorithms(algorithm)
+    worker_paths = {"mpa": "MPA/worker.py", "triangle": "triangle/worker.py"}
+    for current in algorithms:
+        worker_path = worker_paths.get(current)
+        if worker_path and not os.path.isfile(worker_path):
+            raise SystemExit("Cannot run " + current + ": missing CLI adapter " + worker_path)
+
+    test_map = {
+        "histogram": TestStarIdHistogram,
+        "position": TestStarIdPosition,
+        "magnitude": TestStarIdMagnitude,
+        "false-stars": TestStarIdFalseStars,
+    }
+    sweep_identifiers = {
+        "histogram": "Star ID Histogram",
+        "position": "Star ID Position",
+        "magnitude": "Star ID Magnitude",
+        "false-stars": "Star ID False Stars",
+    }
+    sweeps = list(test_map) if selected_sweeps == "all" else [selected_sweeps]
+    for sweep in sweeps:
+        for current in algorithms:
+            duts = make_duts(current)
+            common = [ConfigCommon() for _ in duts]
+            test_map[sweep](common, duts)
+
+        comparison = build_noise_curve_payload(sweep_identifiers[sweep], algorithms=algorithms)
+        if comparison["algorithms"]:
+            print("Initiating sweep comparison for " + sweep_identifiers[sweep] + ": " + ", ".join(comparison["summary"]["algorithms"]))
+            generate_sweep_report(sweep_identifiers[sweep], algorithms=algorithms)
+            print("Sweep comparison for " + sweep_identifiers[sweep] + ": " + ", ".join(comparison["summary"]["algorithms"]) + " completed successfully.")
+
+def run_tracker_tests():
+    common = [ConfigCommon(), ConfigCommon(), ConfigCommon()]
+    duts = tracker_duts()
+    for test in [TestStarTrackerPosition, TestStarTrackerMagnitude,
+                 TestStarTrackerFalseStars, TestStarTrackerGridSize,
+                 TestStarTrackerFocusDC]:
+        test(common, duts)
+
+def repr():
+    config_common_list = [ConfigCommon(op_vertical_fov = 8, op_resolution = (512, 512), op_max_mag = 7.5),
+                          ConfigCommon(op_vertical_fov = 12, op_resolution = (1024, 1024), op_max_mag = 6.0),
+                          ConfigCommon(op_vertical_fov = 8, op_resolution = (640, 640), op_max_mag = 6.5)]
+    config_dut_list = [ConfigDut(gp_alg_variation = "REFERENCE", dut_identifier="Padgett et al. 1997", gp_g = 40),
+                       ConfigDut(gp_alg_variation = "REFERENCE", dut_identifier="Zhang et al. 2008", gp_g = 40),
+                       ConfigDut(gp_alg_variation = "REFERENCE", dut_identifier="Na et al. 2009", gp_g = 40)]
+    TestStarTrackerPositionRPR(config_common_list, config_dut_list)
+
+def sim_validation():
+    config_common_list = [ConfigCommon(op_resolution = (874,738), op_vertical_fov = 9.5, sp_psf_C = 25000, op_max_mag = 7)]
+    config_dut_list = [ConfigDut(dut_name = "STAR_SIMULATOR_VALIDATION")]
+    SingleTest(config_common_list, config_dut_list, False)
+
+def real_images():
+    config_common_list = [ConfigCommon(sequence_source="REAL_IMAGES", op_resolution = (874,738), op_vertical_fov = 9.5, sp_psf_C = 25000, op_max_mag = 4.5)]
+    config_dut_list = [ConfigDut(dut_name = "STAR_TRACKER", cp_threshold=50, cp_relaxed_threshold=45, cp_min_px=5, gp_g=36)]
+    SingleTest(config_common_list, config_dut_list, False)
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Run isolated star-identification or tracker benchmarks.")
+    parser.add_argument("--algorithm", choices=("grid", "mpa", "triangle", "all"), default="grid")
+    parser.add_argument("--sweep", choices=("all", "histogram", "position", "magnitude", "false-stars"), default="all")
+    parser.add_argument("--tracker-tests", action="store_true")
+    args = parser.parse_args()
+    
+    if args.tracker_tests:
+        run_tracker_tests()
+    else:
+        print("Running star-identification tests for algorithm(s): " + args.algorithm + ", sweep(s): " + args.sweep)
+        run_identification_tests(args.algorithm, args.sweep)

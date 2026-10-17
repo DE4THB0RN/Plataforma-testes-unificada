@@ -1,0 +1,26 @@
+%YAML 1.2
+---
+cp_threshold: 20
+cp_relaxed_threshold: 7
+cp_step: 1
+cp_min_px: 3
+cp_max_px: 768
+cp_huge: 768
+gp_g: 24
+gp_pattern_radius: 750
+gp_buffer_radius: 1.4142135623730951
+gp_confidence_factor: 255
+gp_expected_false_stars: 8
+gp_minimum_match: 3
+gp_nn_error_angle: 0.001
+gp_alg_variation: 0
+mpa_angular_tolerance: 0.00050000000000000001
+mpa_magnitude_tolerance: 6.
+mpa_max_trials: 50
+mpa_min_intersections: 3
+triangle_isa_threshold: 0.00080000000000000004
+triangle_minimum_matches: 6
+triangle_watchdog_seconds: 60
+gb_threshold: 150
+gb_cdpu_count: 99
+gb_kalman_gain: 0.80000000000000004

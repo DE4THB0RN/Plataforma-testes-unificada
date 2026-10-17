@@ -1,0 +1,54 @@
+%YAML 1.2
+---
+op_resolution: !!opencv-matrix
+   rows: 2
+   cols: 1
+   dt: d
+   data: [ 800., 600. ]
+op_pixel_size: !!opencv-matrix
+   rows: 2
+   cols: 1
+   dt: d
+   data: [ 2.7999999999999999e-06, 2.7999999999999999e-06 ]
+op_sensor_size: !!opencv-matrix
+   rows: 2
+   cols: 1
+   dt: d
+   data: [ 0.0022399999999999998, 0.0016799999999999999 ]
+op_focus: 0.012012559655638019
+op_center: !!opencv-matrix
+   rows: 2
+   cols: 1
+   dt: d
+   data: [ 400., 300. ]
+op_max_mag: 6
+op_camera_matrix: !!opencv-matrix
+   rows: 3
+   cols: 3
+   dt: d
+   data: [ 4290.1998770135779, 0., 400., 0., 4290.1998770135779, 300.,
+       0., 0., 1. ]
+op_dist_coeffs: !!opencv-matrix
+   rows: 5
+   cols: 1
+   dt: d
+   data: [ 0., 0., 0., 0., 0. ]
+sp_psf_B: 0
+sp_psf_C: 50000
+sp_psf_sigma: 1
+sp_psf_roi: 10
+sp_position_std_dev: 0.80000000000000004
+sp_mag_std_dev: 0
+sp_background_std_dev: 0
+sp_background_dc: 0
+sp_focus_std_dev: 0.
+sp_focus_dc: 0.
+sp_false_stars: 0
+sp_generate_image: 0
+cp_hipparcos_filename: "hipparcos/hip_main.dat"
+cp_hipparcos2_filename: "hipparcos/hip2.dat"
+cp_hipparcos_size: 120417
+cp_epoch: 2018
+vp_output_directory: data
+vp_output_filename: "output.csv"
+vp_n_tests: 1000
