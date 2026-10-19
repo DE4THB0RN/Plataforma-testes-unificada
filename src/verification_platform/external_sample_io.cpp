@@ -40,7 +40,7 @@ void write_star(std::ostream& output, const std_str::Star& star, bool include_id
     if (include_id)
         output << ",\"hip_id\":" << star.id;
     output << ",\"vector\":";
-    write_vector(output, star.uv_camera);
+    write_vector(output, include_id ? star.uv_camera : star.uv_inertial);
     output << ",\"magnitude\":" << star.mag << '}';
 }
 
@@ -53,7 +53,7 @@ void write_catalog_star(std::ostream& output, const ssim::DB& star)
 
 void write_parameters(std::ostream& output, const ssim::Configuration& config)
 {
-    output << "{\"coordinate_frames\":{\"observations\":\"camera\","
+    output << "{\"coordinate_frames\":{\"observations\":\"inertial\","
            << "\"truth_stars\":\"camera\",\"catalog\":\"inertial\"},"
            << "\"op_resolution\":[" << config.optical_parameters.resolution.x << ','
            << config.optical_parameters.resolution.y << "],"

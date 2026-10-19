@@ -31,7 +31,7 @@ from external_identification import expand_batch, read_batch, score_predictions
 
 
 def identify_algorithms(algorithm: str | list[str] | tuple[str, ...] | None = "all"):
-    available = ["grid", "mpa", "triangle"]
+    available = ["grid", "mpa"] # Triangle removed temporarily
     if algorithm is None:
         return available.copy()
     if isinstance(algorithm, (list, tuple, set)):
@@ -56,6 +56,32 @@ def shared_batch_path(test_identifier: str, sweep_name: str, sweep_value):
     return os.path.join("data", test_identifier, f"{sweep_name}_{normalized}_shared_batch.json")
 
 
+def _histogram_series(report_directory: str, algorithm: str) -> list[dict]:
+    series = []
+    for entry in sorted(os.listdir(report_directory)):
+        lower_name = entry.lower()
+        if not lower_name.endswith(".npy") or lower_name.endswith(("_x.npy", "_y.npy")):
+            continue
+        if algorithm not in lower_name:
+            continue
+
+        data = np.asarray(np.load(os.path.join(report_directory, entry)), dtype=float)
+        if data.ndim != 2 or data.shape[1] < 3:
+            continue
+        totals = data[:, 2]
+        valid = totals > 0
+        if not np.any(valid):
+            continue
+        ratios = data[valid, 0] / totals[valid]
+        counts, edges = np.histogram(ratios, bins=20, range=(0.0, 1.0), density=True)
+        series.append({
+            "label": Path(entry).stem,
+            "x": ((edges[:-1] + edges[1:]) / 2).tolist(),
+            "y": counts.tolist(),
+        })
+    return series
+
+
 def build_noise_curve_payload(test_identifier: str, algorithms: list[str] | str | None = None, base_dir: str = ".") -> dict:
     """Build the shared noise-vs-accuracy payload for a sweep comparison across algorithms."""
     selected = identify_algorithms(algorithms)
@@ -64,6 +90,15 @@ def build_noise_curve_payload(test_identifier: str, algorithms: list[str] | str 
 
     curves = []
     for algorithm in selected:
+        if test_identifier == "Star ID Histogram":
+            series = _histogram_series(report_directory, algorithm)
+            curves.append({
+                "name": algorithm,
+                "series": series,
+                "curve_count": len(series),
+            })
+            continue
+
         family_files = []
         for entry in sorted(os.listdir(report_directory)):
             path = os.path.join(report_directory, entry)
@@ -147,15 +182,31 @@ def generate_sweep_plot(test_identifier: str, algorithms: list[str] | str | None
                 continue
 
             label = algorithm["name"] if len(algorithm.get("series", [])) == 1 else f"{algorithm['name']} ({series.get('label', algorithm['name'])})"
-            ax.plot(x_values, y_values, color=colors(index % 10), marker="o", linewidth=2, label=label)
+            plotted_y = y_values if test_identifier == "Star ID Histogram" else y_values * 100.0
+            ax.plot(x_values, plotted_y, color=colors(index % 10), marker="o", linewidth=2, label=label)
             plotted = True
 
     if not plotted:
         ax.text(0.5, 0.5, "No sweep data available", ha="center", va="center", transform=ax.transAxes)
 
     ax.set_title(title or test_identifier)
-    ax.set_xlabel("Noise parameter")
-    ax.set_ylabel("Accuracy")
+    if test_identifier == "Star ID Histogram":
+        ax.set_xlabel("Fraction of correctly identified stars")
+        ax.set_ylabel("Probability density")
+    elif "False Stars" in test_identifier:
+        ax.set_xlabel("False stars (% of real stars)")
+        ax.set_ylabel("Percentage of correctly identified stars")
+    elif "Position" in test_identifier:
+        ax.set_xlabel("Additive Gaussian noise on position (pixel)")
+        ax.set_ylabel("Percentage of correctly identified stars")
+    elif "Magnitude" in test_identifier:
+        ax.set_xlabel("Additive Gaussian noise on magnitude (mag)")
+        ax.set_ylabel("Percentage of correctly identified stars")
+    else:
+        ax.set_xlabel("Noise parameter")
+        ax.set_ylabel("Accuracy")
+    if test_identifier != "Star ID Histogram":
+        ax.set_ylim(0, 100)
     ax.grid(True, alpha=0.35)
     ax.legend(loc="best")
     fig.tight_layout()
@@ -261,7 +312,7 @@ class SingleTest:  # Base class
 
             print(f"Running external worker for sample {sample['sample_id']} using {worker_path}...")
             worker_output = os.path.join(output_directory, sample["sample_id"] + ".out.json")
-            proc = subprocess.run(["python3", worker_path, "--input", payload_path, "--output", worker_output], capture_output=True, text=True)
+            proc = subprocess.run([sys.executable, worker_path, "--input", payload_path, "--output", worker_output], capture_output=True, text=True)
             if proc.returncode != 0:
                 raise RuntimeError("External worker failed for " + sample["sample_id"] + ": " + (proc.stderr or proc.stdout or "unknown error"))
 
@@ -364,6 +415,8 @@ class MultipleTests(SingleTest): # Base class
         i = 0
         for common, dut in zip(self.common_list, self.dut_list):
             filename_base = directory_name + "/" + dut.dut_identifier
+            if "Grid Binary" in filename_base:
+                continue # Skip plotting for Grid Binary variations 
             x = np.load(filename_base + "_x.npy")
             np.savetxt(filename_base + "_x.csv", x, delimiter=',')
             y = np.load(filename_base + "_y.npy")
@@ -401,7 +454,7 @@ class MultipleStarIdTests(MultipleTests):
         self.common.test_identifier = identifier
         self.common.sp_generate_image = 0
         self.common.x_axis_name = x_axis_name
-        self.common.y_axis_name = "Ratio of correctly identified stars"
+        self.common.y_axis_name = "Percentage of correctly identified stars"
 
 class TestStarIdPosition(MultipleStarIdTests):
     def parameters(self):
@@ -469,10 +522,14 @@ class TestStarTrackerPositionRPR(MultipleTests):
             np.savetxt(filename_base + "_x.csv", x, delimiter=',')
             y = np.load(filename_base + "_y.npy")
             np.savetxt(filename_base + "_y.csv", y, delimiter=',')
-            plt.plot(x, y, label=dut.dut_identifier, linestyle=linestyles[i%len(linestyles)])
+            plotted_y = y * 100.0 if common.y_axis_name == "Percentage of correctly identified stars" else y
+            plt.plot(x, plotted_y, label=dut.dut_identifier, linestyle=linestyles[i%len(linestyles)])
             i = i + 1
         plt.xlabel(common.x_axis_name)
         plt.ylabel(common.y_axis_name)
+        if common.y_axis_name == "Percentage of correctly identified stars":
+            axes = plt.gca()
+            axes.set_ylim([0, 100])
         axes = plt.gca()
         axes.set_xlim([0,1])
         axes.set_ylim([0.795,1.005])
@@ -481,6 +538,10 @@ class TestStarTrackerPositionRPR(MultipleTests):
         plt.savefig(directory_name + "/" + self.common_list[0].test_identifier + ".pdf")
         plt.show()
         plt.clf()
+        targets = os.listdir(directory_name)
+        for target in targets:
+            if target.endswith(".json"):
+                os.remove(os.path.join(directory_name, target))
 
 
 class TestStarTrackerMagnitude(MultipleTests):

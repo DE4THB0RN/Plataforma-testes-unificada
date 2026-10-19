@@ -88,6 +88,13 @@ Sky StarSimulator::generate_identification_sky()
     Sky output = generate_sky();
     config.simulator_parameters.build_image = build_image;
     output.truth_stars = output.stars;
+    quat<double> attitude = {output.q.r, output.q.v[0], output.q.v[1], output.q.v[2]};
+    const auto camera_to_inertial = [&](const cv::Point3d& camera_vector) {
+        quat<double> camera_quaternion = {0.0, camera_vector.x, camera_vector.y, camera_vector.z};
+        quat<double> inertial_quaternion = inverse(attitude) * camera_quaternion * attitude;
+        vec<double, 3> inertial_vector = V(inertial_quaternion);
+        return cv::Point3d(inertial_vector.a[0], inertial_vector.a[1], inertial_vector.a[2]);
+    };
 
     output.stars.erase(remove_if(output.stars.begin(), output.stars.end(), [&](Star &star) {
         star.centroid.x += awgn(config.simulator_parameters.position_std_dev);
@@ -99,6 +106,7 @@ Sky StarSimulator::generate_identification_sky()
                 star.mag > config.optical_parameters.max_mag)
             return true;
         star.uv_camera = pixel_to_unit_vector(star.centroid);
+        star.uv_inertial = camera_to_inertial(star.uv_camera);
         return false;
     }), output.stars.end());
 
@@ -120,7 +128,7 @@ Sky StarSimulator::generate_identification_sky()
         observation.mag = false_star.mag;
         observation.centroid = Point2d(false_star.centroid.a[0], false_star.centroid.a[1]);
         observation.uv_camera = pixel_to_unit_vector(observation.centroid);
-        observation.uv_inertial = Point3d(0.0, 0.0, 0.0);
+        observation.uv_inertial = camera_to_inertial(observation.uv_camera);
         output.stars.push_back(observation);
     }
 

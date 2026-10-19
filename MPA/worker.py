@@ -14,6 +14,8 @@ import json
 import subprocess
 import sys
 import tempfile
+import hashlib
+import os
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +23,11 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+def _cache_dir():
+    path = Path(os.environ.get("MPA_WORKER_CACHE", ROOT / ".cache" / "mpa"))
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def _project_catalog(config=None):
@@ -105,6 +112,22 @@ def _write_observations(path: Path, observations):
             handle.write(f"{vec[0]} {vec[1]} {vec[2]} {mag} {source}\n")
 
 
+def _camera_to_inertial(vector, quaternion):
+    attitude = np.asarray(quaternion, dtype=float)
+    if attitude.shape != (4,):
+        raise ValueError("camera_to_inertial_quaternion must contain [w, x, y, z].")
+    attitude = attitude / np.linalg.norm(attitude)
+    scalar = attitude[0]
+    axis = attitude[1:]
+    camera = _normalize(vector)
+    rotated = (
+        camera * (scalar * scalar - np.dot(axis, axis))
+        + 2.0 * axis * np.dot(axis, camera)
+        - 2.0 * scalar * np.cross(axis, camera)
+    )
+    return _normalize(rotated)
+
+
 def _read_matches(path: Path):
     matches = []
     if not path.exists():
@@ -119,6 +142,8 @@ def _read_matches(path: Path):
         try:
             x, y, z, hip_id = map(float, parts[:4])
         except ValueError:
+            continue
+        if hip_id < 0:
             continue
         matches.append({
             "id": int(hip_id),
@@ -160,12 +185,26 @@ def run_mpa(observations, catalog, config, sample_id="mpa-worker-sample"):
     with tempfile.TemporaryDirectory(prefix="mpa_worker_") as tmp_dir:
         tmp_root = Path(tmp_dir)
         catalog_file = tmp_root / "catalog.txt"
-        obs_file = tmp_root / "observations.txt"
+        obs_prefix = tmp_root / "observations"
+        obs_file = tmp_root / "observations0.txt"
         output_dir = tmp_root
         catalog_npy = tmp_root / "catalog.npy"
         output_file = tmp_root / "0.txt"
 
         _write_catalog(catalog_file, catalog)
+        digest = hashlib.sha1(catalog_file.read_bytes()).hexdigest()
+        catalog_npy = _cache_dir() / f"catalog_{digest}.npy"
+        coordinate_frames = config.get("coordinate_frames", {})
+        observation_frame = coordinate_frames.get("observations", "inertial")
+        catalog_frame = coordinate_frames.get("catalog", "inertial")
+        if observation_frame != catalog_frame and observation_frame == "camera" and catalog_frame == "inertial":
+            quaternion = config.get("camera_to_inertial_quaternion")
+            if quaternion is None:
+                raise ValueError("Camera-frame observations require camera_to_inertial_quaternion for an inertial catalog.")
+            observations = [
+                {**star, "vector": _camera_to_inertial(_as_vector(star), quaternion).tolist()}
+                for star in observations
+            ]
         _write_observations(obs_file, observations)
 
         angle_tol = float(config.get("angular_tolerance", 0.0005))
@@ -183,8 +222,8 @@ def run_mpa(observations, catalog, config, sample_id="mpa-worker-sample"):
                 str(mag_tol),
                 str(max_trials),
                 str(min_intersections),
-                str(obs_file.with_suffix("")),
-                str(tmp_root),
+                str(obs_prefix),
+                str(tmp_root) + os.sep,
                 "0",
             ],
             cwd=str(ROOT),
@@ -192,8 +231,11 @@ def run_mpa(observations, catalog, config, sample_id="mpa-worker-sample"):
             text=True,
             check=False,
         )
-        if proc.returncode not in (0, 1):
+        if proc.returncode != 0:
             raise RuntimeError(f"MPA worker failed: {proc.stderr or proc.stdout}")
+
+        if proc.stderr.strip():
+            raise RuntimeError(f"MPA worker reported an error: {proc.stderr.strip()}")
 
         matches = _read_matches(output_file)
         predictions = _prediction_from_matches(observations, matches)

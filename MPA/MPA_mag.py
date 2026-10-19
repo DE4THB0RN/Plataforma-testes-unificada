@@ -1,32 +1,86 @@
 import numpy as np
 import sys
-from numba import jit
+from pathlib import Path
+try:
+    from numba import jit
+except ImportError:
+    def jit(**kwargs):
+        return lambda function: function
 
+
+def build_kvector(theta_sorted, delta=1e-9):
+    n = len(theta_sorted)
+    ymin, ymax = theta_sorted[0], theta_sorted[-1]
+    m = (ymax - ymin + 2 * delta) / (n - 1)
+    q = ymin - delta - m
+    z = m * np.arange(1, n + 1) + q
+    k = np.searchsorted(theta_sorted, z, side='right')
+    k[0], k[-1] = 0, n
+    return k.astype(np.int64), m, q
+
+def kvector_range(kv, theta, eps):
+    kvec, m, q = kv
+    n = len(kvec)
+    jb = int(np.floor((theta - eps - q) / m)) - 1
+    jt = int(np.ceil((theta + eps - q) / m)) - 1
+    jb = min(max(jb, 0), n - 1)
+    jt = min(max(jt, 0), n - 1)
+    return int(kvec[jb]), int(kvec[jt])
+    
 
 def angular_distance(star_i, star_j):
-    return np.real(np.arccos(np.dot(star_i, star_j)))
+    cosine = np.clip(np.dot(star_i, star_j), -1.0, 1.0)
+    return np.arccos(cosine)
 
 def create_feature_set(cat_dir, FOV):
     # new feature set has five elements
-    feature_set = []
-    catalog = []
+    data = np.loadtxt(cat_dir, dtype=np.float64, ndmin=2)
+    vec, mag, hip = data[:, 0:3], data[:, 3], data[:, 4]
+    n = len(vec)
+    cos_fov = np.cos(FOV)
+    margin = 1e-9
+    blocks = []
+    for i in range(n - 1):
+        d = vec[i + 1:] @ vec[i]
+        j = np.nonzero(d >= cos_fov - margin)[0]
+        if j.size == 0:
+            continue
+        theta = np.arccos(np.clip(d[j], -1.0, 1.0))
+        keep = theta <= FOV
+        j = j[keep] + (i + 1)
+        if j.size == 0:
+            continue
+        blocks.append(np.column_stack((np.full(j.size, hip[i]), hip[j], theta[keep],
+                                       np.full(j.size, mag[i]), mag[j])))
+    
+    if not blocks:
+        return np.empty((0, 5))
+    
+    return np.vstack(blocks)
 
-    with open(cat_dir, "r") as f:
-        for i, line in enumerate(f):
-            line = list(map(float, line.split()))
-            curr_vec = line[0:3]
-            curr_mag = line[3]
-            curr_hip = line[4]
-            catalog.append((curr_hip, curr_vec, curr_mag))
-    catalog = np.array(catalog, dtype=[('hip_id', object), ('position', object), ('magnitude', object)])
-
-    for i in range(len(catalog)):
-        for j in range(i + 1, len(catalog)):
-            theta = angular_distance(catalog['position'][i], catalog['position'][j])
-            if theta <= FOV:
-                feature_set.append((catalog['hip_id'][i], catalog['hip_id'][j], theta, catalog['magnitude'][i], catalog['magnitude'][j]))
-
-    return feature_set
+def load_or_build_features(cat_path, npy_path, FOV):
+    import hashlib, os
+    npy_file = Path(npy_path if str(npy_path).endswith(".npy") else str(npy_path) + ".npy")
+    key_file = Path(str(npy_file) + ".key")
+    h = hashlib.sha1()
+    h.update(Path(cat_path).read_bytes())
+    h.update(repr(float(FOV)).encode())
+    h.update(b"feature-set-v1")
+    key = h.hexdigest()
+    if npy_file.exists() and key_file.exists() and key_file.read_text().strip() == key:
+        return np.load(npy_file)
+    features = create_feature_set(cat_path, FOV)
+    if len(features) == 0:
+        return features
+    npy_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(f"{npy_file}.{os.getpid()}.tmp")
+    with open(tmp, "wb") as fh:
+        np.save(fh, features)
+    os.replace(tmp, npy_file)
+    tmp_key = Path(f"{key_file}.{os.getpid()}.tmp")
+    tmp_key.write_text(key)
+    os.replace(tmp_key, key_file)
+    return features
 
 
 def input_reading(input_dir):
@@ -58,7 +112,7 @@ def img_feature_set(stars, magnitude, pole, pole_mag):
     return img_features
 
 # @jit(nopython=True, nogil=True, cache=True)
-def pair_list(cat_features, img_features, eps_pi, eps_m):
+def pair_list(cat_features, img_features, eps_pi, eps_m, kv=None):
     # check magnitude here
     # now features and distances are both len 5 vectors
     # img_feature = [star_pos1, star_pos2, star_theta, star_mag_pos1, star_mag_pos2]
@@ -68,12 +122,17 @@ def pair_list(cat_features, img_features, eps_pi, eps_m):
     pairs = []
     for img_feat_id, img_feature in enumerate(img_features):
         pairs.append([])
+        if kv is None:
+            sub_catalog = cat_features
+        else:
+            lo, hi = kvector_range(kv, img_feature[2], eps_pi)
+            sub_catalog = cat_features[lo:hi]
         pairs_img_pos_1, pairs_img_pos_2, pairs_cat_id_1, pairs_cat_id_2, pairs_star_pos_1, pairs_star_pos_2, pairs_cat_theta = \
-            iter_catalog(img_feature[0], img_feature[1], img_feature[2], np.float64(img_feature[3]), np.float64(img_feature[4]), cat_features, eps_pi, eps_m)
+            iter_catalog(img_feature[0], img_feature[1], img_feature[2], np.float64(img_feature[3]), np.float64(img_feature[4]), sub_catalog, eps_pi, eps_m)
 
         for i in range(len(pairs_img_pos_1)):
             pairs[-1].append(((pairs_img_pos_1[i], pairs_img_pos_2[i]), (int(pairs_cat_id_1[i]), int(pairs_cat_id_2[i])), (pairs_star_pos_1[i], pairs_star_pos_2[i]), (pairs_cat_theta[i])))
-
+    
     return pairs
 
 @jit(nopython=True, nogil=True, cache=True)
@@ -266,9 +325,10 @@ def write_error_log(file_path, log):
     f.write(log)
     return
 
-def acceptance_phase(stars, mags, catalog_features, pole_position, pole_mag, eps_pi, eps_m):
+def acceptance_phase(stars, mags, catalog_features, pole_position, pole_mag, eps_pi, eps_m, kv=None):
     img_features = img_feature_set(stars, mags, pole_position, pole_mag)
-    pairs = pair_list(catalog_features, img_features, eps_pi, eps_m)
+    pairs = pair_list(catalog_features, img_features, eps_pi, eps_m, kv)
+    
     pole = find_pole_in_pairs(pairs)
 
     if pole > -1:
@@ -293,25 +353,32 @@ def verification_phase(pole_i, pole_j, neighbours_i, neighbours_j):
         return -1
     return verified
 
-def confirmation_phase(stars, features, verified, confirmed, eps_pi):
+def confirmation_phase(stars, features, verified, confirmed, eps_pi,kv=None):
     if len(verified) == 0:
         confirmed = label_false_stars(confirmed, stars)
         return confirmed
     #print(f'verifying {verified[0][1]}')
-    confirmed_features = []
-    for feature in features:
-        if confirmed[-1][1] in feature:
-            confirmed_features.append(feature)
-            #print(feature[0], feature[1])
     distance = angular_distance(verified[0][0], confirmed[-1][0])
+
+    if kv is None:
+        confirmed_features = []
+        for feature in features:
+            if confirmed[-1][1] in feature:
+                confirmed_features.append(feature)
+                #print(feature[0], feature[1])
+    else:
+        lo, hi = kvector_range(kv, distance, eps_pi)
+        sub_features = features[lo:hi]
+        confirmed_features = sub_features[(sub_features == confirmed[-1][1]).any(axis=1)]
+    
     confirmed_pairs = confirm_pair_list(confirmed_features, distance, eps_pi, verified[0][1])
     pairs = [pair for pair in confirmed_pairs if verified[0][1] in pair]
     if len(pairs) > 0:
         confirmed.append(verified[0])
 
-    return confirmation_phase(stars, features, verified[1:], confirmed, eps_pi)
+    return confirmation_phase(stars, features, verified[1:], confirmed, eps_pi,kv)
 
-def recursive_mpa(stars, mags, cat_features, pole_i, neighbours_i, j, Rp, rep_count, eps_pi, eps_m, ids):
+def recursive_mpa(stars, mags, cat_features, pole_i, neighbours_i, j, Rp, rep_count, eps_pi, eps_m, ids, kv=None):
     # two termination conditions: run out of neighbours and hits max Rp
     new_pole_i_flag = -1
     if rep_count >= Rp:
@@ -327,17 +394,17 @@ def recursive_mpa(stars, mags, cat_features, pole_i, neighbours_i, j, Rp, rep_co
         return chain_set, rep_count, pole_j, new_pole_i_flag
 
     # pole_j selected from neighbours_i
-    pole_j, neighbours_j = acceptance_phase(stars, mags, cat_features, neighbours_i[j][0], neighbours_i[j][2], eps_pi, eps_m)
+    pole_j, neighbours_j = acceptance_phase(stars, mags, cat_features, neighbours_i[j][0], neighbours_i[j][2], eps_pi, eps_m,kv)
 
     if pole_j[1] == -1:
-        return recursive_mpa(stars, mags, cat_features, pole_i, neighbours_i, j + 1, Rp, rep_count, eps_pi, eps_m, ids)
+        return recursive_mpa(stars, mags, cat_features, pole_i, neighbours_i, j + 1, Rp, rep_count, eps_pi, eps_m, ids,kv)
 
     verified = verification_phase(pole_i, pole_j, neighbours_i, neighbours_j)
     if verified == -1: # change pole_j if it's not verified. go through every neighbour
-        return recursive_mpa(stars, mags, cat_features, pole_i, neighbours_i, j + 1, Rp, rep_count + 1, eps_pi, eps_m, ids)
+        return recursive_mpa(stars, mags, cat_features, pole_i, neighbours_i, j + 1, Rp, rep_count + 1, eps_pi, eps_m, ids,kv)
 
     verified.append(pole_j)
-    chain_set = confirmation_phase(stars, cat_features, verified, [pole_i], eps_pi)
+    chain_set = confirmation_phase(stars, cat_features, verified, [pole_i], eps_pi,kv)
 
     return chain_set, rep_count, pole_j, new_pole_i_flag
 
@@ -346,7 +413,7 @@ def output_write(chain_set, pole_i, neighbour_i,
     # process pole first
     dist_from_pole_i = []
     for i in range(len(star_image)):
-        curr_dist = np.arccos(np.dot(star_image[i], pole_i[0]))
+        curr_dist = angular_distance(star_image[i], pole_i[0])
         dist_from_pole_i.append(curr_dist)
 
     pole_point = pole_i[0]
@@ -357,6 +424,8 @@ def output_write(chain_set, pole_i, neighbour_i,
 
     # now proceed with each neighbour
     for n_id in range(len(neighbour_i)):
+        if chain_set == -1:
+            break
         curr_chain_set_id = chain_set[n_id + 1]
         if (curr_chain_set_id == -1):
             continue
@@ -398,12 +467,14 @@ if __name__ == "__main__":
     th = min_num_intersections
 
     ## comment this out if a new onboard catalog with different FOV is desired
-    features = create_feature_set(prepro_cat_path, FOV)
-    np.save(prepro_cat_npy_path, features)
+    features = load_or_build_features(prepro_cat_path, prepro_cat_npy_path, FOV)
+    if len(features) == 0:
+        Path(curr_out_dir).write_text("", encoding="utf-8")
+        raise SystemExit(0)
 
-    features = np.load(prepro_cat_npy_path)
     feature_sorted_id = np.argsort(features[:, 2])
     features = features[feature_sorted_id, :]
+    kv = build_kvector(features[:, 2])
     #
     stars, ids, mags = input_reading(curr_input_dir)
     stars_sorted_id = np.argsort(mags)
@@ -427,11 +498,11 @@ if __name__ == "__main__":
             pole_i = [[0, 0, 0], -1]
             while pole_i[1] == -1 and i < len(stars) - 1:
                 i += 1
-                pole_i, neighbours_i = acceptance_phase(stars, mags, features, stars[i], mags[i], eps_pi, eps_m)
+                pole_i, neighbours_i = acceptance_phase(stars, mags, features, stars[i], mags[i], eps_pi, eps_m,kv)
 
         if pole_i[1] != -1:
             chain_set, rep_count, pole_j, new_pole_i_flag = recursive_mpa(stars, mags, features, pole_i, neighbours_i, 0, Rp, rep_count,
-                                                         eps_pi, eps_m, ids)
+                                                         eps_pi, eps_m, ids,kv)
     #
     # # convert returned_pole into actual catalog HIP ID
     pred_HIP_id_pole_i = pole_i[1]
