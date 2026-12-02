@@ -47,7 +47,11 @@ def make_duts(algorithm):
         return [ConfigDut(dut_name="STAR_ID_TRIANGLE", dut_identifier="Triangle")]
     raise ValueError("Unknown identification algorithm: " + algorithm)
 
-def run_identification_tests(algorithm, selected_sweeps):
+def run_identification_tests(algorithm, selected_sweeps, false_star_region=None, force_rerun=False,
+                             flat_magnitude=False, magnitude_direction=1):
+    if false_star_region is not None and selected_sweeps != "false-stars":
+        raise ValueError("--false-star-region is only valid with --sweep false-stars")
+
     algorithms = identify_algorithms(algorithm)
     worker_paths = {"mpa": "MPA/worker.py", "triangle": "triangle/worker.py"}
     for current in algorithms:
@@ -60,25 +64,41 @@ def run_identification_tests(algorithm, selected_sweeps):
         "position": TestStarIdPosition,
         "magnitude": TestStarIdMagnitude,
         "false-stars": TestStarIdFalseStars,
+        "dropped-stars": TestStarIdDroppedStars,
     }
     sweep_identifiers = {
         "histogram": "Star ID Histogram",
         "position": "Star ID Position",
         "magnitude": "Star ID Magnitude",
         "false-stars": "Star ID False Stars",
+        "dropped-stars": "Star ID Dropped Stars",
     }
     sweeps = list(test_map) if selected_sweeps == "all" else [selected_sweeps]
     for sweep in sweeps:
         for current in algorithms:
             duts = make_duts(current)
             common = [ConfigCommon() for _ in duts]
-            test_map[sweep](common, duts)
+            if sweep == "false-stars" and false_star_region is not None:
+                region_value = FALSE_STAR_REGIONS[false_star_region]
+                for common_config in common:
+                    common_config.sp_false_star_region = region_value
+            if sweep == "magnitude" and flat_magnitude:
+                test_map[sweep](common, duts, force_rerun=force_rerun,
+                                flat=True, direction=magnitude_direction)
+            else:
+                test_map[sweep](common, duts, force_rerun=force_rerun)
 
-        comparison = build_noise_curve_payload(sweep_identifiers[sweep], algorithms=algorithms)
+        report_identifier = sweep_identifiers[sweep]
+        if sweep == "magnitude" and flat_magnitude:
+            mode = "Increment" if magnitude_direction > 0 else "Decrement"
+            report_identifier += f" Flat {mode}"
+        if sweep == "false-stars":
+            report_identifier = false_stars_identifier(false_star_region or "anywhere")
+        comparison = build_noise_curve_payload(report_identifier, algorithms=algorithms)
         if comparison["algorithms"]:
-            print("Initiating sweep comparison for " + sweep_identifiers[sweep] + ": " + ", ".join(comparison["summary"]["algorithms"]))
-            generate_sweep_report(sweep_identifiers[sweep], algorithms=algorithms)
-            print("Sweep comparison for " + sweep_identifiers[sweep] + ": " + ", ".join(comparison["summary"]["algorithms"]) + " completed successfully.")
+            print("Initiating sweep comparison for " + report_identifier + ": " + ", ".join(comparison["summary"]["algorithms"]))
+            generate_sweep_report(report_identifier, algorithms=algorithms)
+            print("Sweep comparison for " + report_identifier + ": " + ", ".join(comparison["summary"]["algorithms"]) + " completed successfully.")
 
 def run_tracker_tests():
     common = [ConfigCommon(), ConfigCommon(), ConfigCommon()]
@@ -110,12 +130,35 @@ def real_images():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run isolated star-identification or tracker benchmarks.")
     parser.add_argument("--algorithm", choices=("grid", "mpa", "triangle", "all"), default="grid")
-    parser.add_argument("--sweep", choices=("all", "histogram", "position", "magnitude", "false-stars"), default="all")
+    parser.add_argument("--sweep", choices=("all", "histogram", "position", "magnitude", "false-stars", "dropped-stars"), default="all")
+    parser.add_argument("--false-star-region", choices=tuple(FALSE_STAR_REGIONS), default=None,
+                        help="Region for false stars; only valid with --sweep false-stars.")
+    parser.add_argument("--flat", choices=("true", "false"), default="false",
+                        help="Apply a uniform magnitude change to every observed star.")
+    magnitude_mode = parser.add_mutually_exclusive_group()
+    magnitude_mode.add_argument("--increment", action="store_true",
+                                help="Increase all observed magnitudes in flat magnitude mode.")
+    magnitude_mode.add_argument("--decrement", action="store_true",
+                                help="Decrease all observed magnitudes in flat magnitude mode.")
+    parser.add_argument("--force", action="store_true",
+                        help="Re-run selected sweeps even when result arrays already exist.")
     parser.add_argument("--tracker-tests", action="store_true")
     args = parser.parse_args()
+
+    if args.false_star_region is not None and (args.sweep != "false-stars" or args.tracker_tests):
+        parser.error("--false-star-region is only valid with --sweep false-stars")
+    flat_magnitude = args.flat == "true"
+    if (flat_magnitude or args.increment or args.decrement) and (args.sweep != "magnitude" or args.tracker_tests):
+        parser.error("--flat, --increment and --decrement are only valid with --sweep magnitude")
+    if (args.increment or args.decrement) and not flat_magnitude:
+        parser.error("--increment and --decrement require --flat true")
+    if flat_magnitude and not (args.increment or args.decrement):
+        parser.error("--flat true requires either --increment or --decrement")
     
     if args.tracker_tests:
         run_tracker_tests()
     else:
         print("Running star-identification tests for algorithm(s): " + args.algorithm + ", sweep(s): " + args.sweep)
-        run_identification_tests(args.algorithm, args.sweep)
+        magnitude_direction = -1 if args.decrement else 1
+        run_identification_tests(args.algorithm, args.sweep, args.false_star_region, args.force,
+                     flat_magnitude, magnitude_direction)

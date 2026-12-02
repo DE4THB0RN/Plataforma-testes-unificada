@@ -22,9 +22,16 @@ if str(TRIANGLE_ROOT) not in sys.path:
     sys.path.insert(0, str(TRIANGLE_ROOT))
 
 import math
+import hashlib
+import os
+import shutil
+import tempfile
 
 import ground
 import rpi_core
+
+CACHE_VERSION = 1
+CACHE_DIR = Path(os.environ.get("TRIANGLE_CACHE_DIR", TRIANGLE_ROOT / ".cache"))
 
 
 def _project_catalog(config=None):
@@ -92,24 +99,94 @@ def _normalize(v):
     return v / norm
 
 
-def _catalog_pairs(catalog):
-    ids = []
-    vectors = []
-    for star in catalog:
-        ids.append(int(star.get("id", star.get("hip_id", -1))))
-        vectors.append(_normalize(_as_vector(star)))
+def _catalog_arrays(catalog):
+    ids = np.asarray([int(s.get("id", s.get("hip_id", -1))) for s in catalog], dtype=np.int64)
+    x_cat = np.asarray([_normalize(_as_vector(s)) for s in catalog], dtype=float).T
+    return ids, x_cat
 
-    vectors = np.asarray(vectors, dtype=float).T
-    if vectors.shape[1] == 0:
-        return np.empty((0, 3), dtype=float), np.asarray([], dtype=int)
 
-    pairs = []
-    for i in range(len(ids)):
-        for j in range(i + 1, len(ids)):
-            dot = float(np.clip(np.dot(vectors[:, i], vectors[:, j]), -1.0, 1.0))
-            angle = float(np.arccos(dot))
-            pairs.append([ids[i], ids[j], angle])
-    return np.asarray(pairs, dtype=float), np.asarray(ids, dtype=int)
+def _fast_kvector(values):
+    m, q, sorted_cat = rpi_core.kvec_values(values)
+    nrow = len(sorted_cat)
+    k = np.ones(nrow, dtype=int)
+    k[0] = 1
+    k[-1] = nrow
+    if nrow > 2:
+        x = np.arange(1, nrow - 1, dtype=int)
+        z = m * (x + 1) + q
+        k[1:-1] = np.minimum(np.searchsorted(sorted_cat[:, 1], z, side="right"), nrow - 1)
+    return k, m, q, sorted_cat
+
+
+
+def _catalog_pairs(x_cat):
+    n = x_cat.shape[1]
+    if n < 2:
+        return np.empty((0, 4), dtype=float),np.empty(0, dtype=int), 0.0, 0.0
+    ii, jj = np.triu_indices(n, k=1)
+    ang = np.empty(ii.size, dtype=float)
+    pos = 0
+    for i in range (n - 1):
+        dots = np.clip(x_cat[:, i + 1:].T @ x_cat[:, i], -1.0, 1.0)
+        ang[pos:pos + dots.size] = np.arccos(dots)
+        pos += dots.size
+
+    k, m, q, sorted_cat = _fast_kvector(ang) # Extremely slow, but hopefully only runs once per catalogue
+    pairs = np.empty((ii.size, 4), dtype=float)
+    pairs[:, 0] = ii # Position in catalogue
+    pairs[:, 1] = jj
+    pairs[:, 2:] = sorted_cat # Original index ordered by angle
+    
+    return pairs, k, float(m), float(q)
+
+
+def _build_cache(catalog):
+    ids, x_cat = _catalog_arrays(catalog)
+    pairs, k, m, q = _catalog_pairs(x_cat)
+    return {"ids": ids, "x_cat": x_cat, "pairs": pairs, "k": k, "mq": np.asarray([m, q], dtype=float)}
+
+def _cache_key(catalog, config):
+    h = hashlib.sha1()
+    h.update(f"triangle-cache-v{CACHE_VERSION}".encode())
+    if catalog:
+        ids, x_cat = _catalog_arrays(catalog)
+        h.update(ids.tobytes())
+        h.update(np.ascontiguousarray(x_cat).tobytes())
+    else:
+        h.update(f"max_mag={float((config or {}).get('max_mag', 6.0))}".encode())
+        for name in ("hip_main.dat", "hip2.dat"):
+            p = ROOT / "hipparcos" / name
+            st = p.stat() if p.exists() else None
+            h.update(f"{name}:{st.st_size if st else -1}:{st.st_mtime_ns if st else -1}".encode())
+    return h.hexdigest()[:16]
+
+
+def _load_cache(key):
+    d = CACHE_DIR / key
+    try:
+        return {
+            "ids": np.load(d / "ids.npy"),
+            "x_cat": np.load(d / "x_cat.npy"),
+            "pairs": np.load(d / "pairs.npy", mmap_mode="r"),
+            "k": np.load(d / "k.npy"),
+            "mq": np.load(d / "mq.npy"),
+        }
+    except (OSError, ValueError):
+        return None
+
+
+def _save_cache(key, data):
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(dir=CACHE_DIR, prefix=f".{key}."))
+    try:
+        for name, arr in data.items():
+            np.save(tmp / f"{name}.npy", arr)
+        try:
+            os.replace(tmp, CACHE_DIR / key)
+        except OSError:
+            pass
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _to_observation_matrix(observations):
@@ -119,24 +196,38 @@ def _to_observation_matrix(observations):
     return np.asarray(vectors, dtype=float).T
 
 
+
 def run_triangle(observations, catalog, config, sample_id="triangle-worker-sample"):
     """Execute the repository Triangle adapter against a JSON payload."""
-    catalog = catalog or _project_catalog(config)
-    if not catalog:
-        return {"schema_version": 1, "sample_id": sample_id, "matches": [], "predictions": []}
 
-    x_cat = np.asarray([_normalize(_as_vector(star)) for star in catalog], dtype=float).T
-    x_obs = np.asarray([_normalize(_as_vector(star)) for star in observations], dtype=float).T
+    if not observations:
+        return {"schema_version": 1, "sample_id": sample_id, "matches": [], "predictions": [], "nmatches": 0}
+    
+    catalog = catalog or None
+    key = _cache_key(catalog, config)
+    cache = _load_cache(key)
+    if cache is None:
+        catalog = catalog or _project_catalog(config)
+        if not catalog:
+            return {"schema_version": 1, "sample_id": sample_id, "matches": [], "predictions": []}
+        cache = _build_cache(catalog)
+        _save_cache(key, cache)
 
-    idx_star_pairs, catalog_ids = _catalog_pairs(catalog)
+
+    x_cat = cache["x_cat"]
+    catalog_ids = cache["ids"]
+    idx_star_pairs = cache["pairs"]
+    k = cache["k"]
+    m, q = float(cache["mq"][0]), float(cache["mq"][1])
     if idx_star_pairs.size == 0:
         return {"schema_version": 1, "sample_id": sample_id, "matches": [], "predictions": []}
+
+    x_obs = np.asarray([_normalize(_as_vector(star)) for star in observations], dtype=float).T
 
     isa_thresh = float(config.get("isa_threshold", config.get("angular_tolerance", 0.0008)))
     nmatch = max(1, int(config.get("minimum_matches", config.get("nmatch", 6))))
     watchdog = float(config.get("watchdog_seconds", 60))
 
-    k, m, q, _ = ground.kvector(idx_star_pairs[:, 2])
     q_est, idmatch, nmatches = rpi_core.triangle_isa_id(
         x_obs,
         x_cat,
@@ -144,10 +235,14 @@ def run_triangle(observations, catalog, config, sample_id="triangle-worker-sampl
         isa_thresh,
         nmatch,
         k,
-        (float(m), float(q)),
+        (m, q),
         watchdog=watchdog,
         verbose=True,
     )
+
+    idmatch = np.asarray(idmatch).reshape(-1).astype(int)
+    if nmatches < 1 or not np.all(np.isfinite(q_est)):
+        idmatch = np.full(len(observations), -1, dtype=int)
 
     matches = []
     predictions = [{"source_index": int(star.get("source_index", idx)), "hip_id": None} for idx, star in enumerate(observations)]
@@ -180,7 +275,6 @@ def main():
     parser.add_argument("--input", required=True, help="JSON payload with observations, catalog, and config.")
     parser.add_argument("--output", required=True, help="Destination JSON file.")
     args = parser.parse_args()
-
     payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
     result = run_triangle(
         observations=payload.get("observations", []),

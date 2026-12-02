@@ -38,6 +38,7 @@ struct Sky {
     cv::Mat image;            // sky image
     std::vector<Star> stars;  // stars present in image
     std::vector<Star> truth_stars; // ground-truth stars before observation noise and filtering
+    int dropped_stars = 0;    // observations removed by the dropped-stars sweep
     Quaternion q;             // attitude quaternion
     std::vector<double> time; // cpu time
 };

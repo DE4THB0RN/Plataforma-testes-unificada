@@ -20,18 +20,44 @@ import numpy as np
 import matplotlib.pyplot as plt
 import copy
 
+DATA_DIR = "data"
 DATA_PROCESSING_DIR = Path(__file__).resolve().parent
 if str(DATA_PROCESSING_DIR) not in sys.path:
     sys.path.insert(0, str(DATA_PROCESSING_DIR))
+
+FALSE_STAR_REGIONS = {"anywhere": 0, "center": 1, "periphery": 2}
 
 from config_common import ConfigCommon
 from config_dut import ConfigDut
 from definitions import test_t, dut_t, sequence_t
 from external_identification import expand_batch, read_batch, score_predictions
 
+def false_stars_identifier(region: str = "anywhere") -> str:
+    if region not in FALSE_STAR_REGIONS:
+        raise ValueError("Unknown false-star region: " + str(region))
+    base = "Star ID False Stars"
+    return f"{base} ({region})"
+
+
+def false_star_region_from_identifier(test_identifier: str) -> str | None:
+    prefix = "Star ID False Stars ("
+    if not test_identifier.startswith(prefix) or not test_identifier.endswith(")"):
+        return None
+    region = test_identifier[len(prefix):-1]
+    if region not in FALSE_STAR_REGIONS:
+        return None
+    return region
+
+
+def _region_args(common_config):
+    region_value = common_config.sp_false_star_region
+    region = next((name for name, value in FALSE_STAR_REGIONS.items() if value == region_value), None)
+    if region is None:
+        raise ValueError("Unknown false-star region value: " + str(region_value))
+    return [region] if region != "anywhere" else []
 
 def identify_algorithms(algorithm: str | list[str] | tuple[str, ...] | None = "all"):
-    available = ["grid", "mpa"] # Triangle removed temporarily
+    available = ["grid", "mpa", "triangle"]
     if algorithm is None:
         return available.copy()
     if isinstance(algorithm, (list, tuple, set)):
@@ -51,9 +77,10 @@ def identify_algorithms(algorithm: str | list[str] | tuple[str, ...] | None = "a
     return [value]
 
 
-def shared_batch_path(test_identifier: str, sweep_name: str, sweep_value):
+def shared_batch_path(test_identifier: str, sweep_name: str, sweep_value, region: str = "anywhere"):
     normalized = str(sweep_value).replace(" ", "_")
-    return os.path.join("data", test_identifier, f"{sweep_name}_{normalized}_shared_batch.json")
+    region_suffix = f"_{region}" if sweep_name == "false-stars" and region != "anywhere" else ""
+    return os.path.join("data", test_identifier, f"{sweep_name}_{normalized}{region_suffix}_shared_batch.json")
 
 
 def _histogram_series(report_directory: str, algorithm: str) -> list[dict]:
@@ -82,10 +109,13 @@ def _histogram_series(report_directory: str, algorithm: str) -> list[dict]:
     return series
 
 
-def build_noise_curve_payload(test_identifier: str, algorithms: list[str] | str | None = None, base_dir: str = ".") -> dict:
+def build_noise_curve_payload(test_identifier: str, algorithms: list[str] | str | None = None, base_dir: str = DATA_DIR) -> dict:
     """Build the shared noise-vs-accuracy payload for a sweep comparison across algorithms."""
     selected = identify_algorithms(algorithms)
     report_directory = os.path.join(base_dir, test_identifier)
+    if not os.path.isdir(report_directory):
+        print(f"[warning] No results found in '{report_directory}'; the sweep series will be empty. "
+              f"Check base_dir (results are saved under '{DATA_DIR}/<test_identifier>/').")
     os.makedirs(report_directory, exist_ok=True)
 
     curves = []
@@ -148,23 +178,41 @@ def build_noise_curve_payload(test_identifier: str, algorithms: list[str] | str 
             "curve_count": len(series),
         })
 
-    return {
-        "test_identifier": test_identifier,
+    false_star_region = false_star_region_from_identifier(test_identifier)
+    sweep_name = "dropped-stars" if test_identifier == "Star ID Dropped Stars" else None
+    sweep_values = sorted({
+        float(value)
+        for curve in curves
+        for series in curve["series"]
+        for value in series["x"]
+    })
+    summary = {
         "comparison_mode": "accuracy_vs_noise",
-        "algorithms": curves,
-        "summary": {
-            "comparison_mode": "accuracy_vs_noise",
-            "total_algorithms": len(curves),
-            "algorithms": [item["name"] for item in curves],
-        },
+        "total_algorithms": len(curves),
+        "algorithms": [item["name"] for item in curves],
     }
+    result = {
+        "test_identifier": test_identifier,
+        "sweep_name": sweep_name,
+        "sweep_values": sweep_values,
+        "comparison_mode": "accuracy_vs_noise",
+        "false_star_region": false_star_region,
+        "algorithms": curves,
+        "summary": summary,
+    }
+    if false_star_region is not None:
+        result["summary"]["false_star_region"] = false_star_region
+    if sweep_name is not None:
+        result["summary"]["sweep_name"] = sweep_name
+        result["summary"]["sweep_values"] = sweep_values
+    return result
 
 
-def generate_sweep_plot(test_identifier: str, algorithms: list[str] | str | None = None, base_dir: str = ".", output_path: str | None = None, title: str | None = None) -> str:
+def generate_sweep_plot(test_identifier: str, algorithms: list[str] | str | None = None, base_dir: str = DATA_DIR, output_path: str | None = None, title: str | None = None) -> str:
     """Plot the accuracy-vs-noise comparison for all selected algorithms."""
     report = build_noise_curve_payload(test_identifier, algorithms=algorithms, base_dir=base_dir)
     if output_path is None:
-        output_path = os.path.join(base_dir, test_identifier, f"{test_identifier}_comparison.pdf")
+        output_path = os.path.join(base_dir, test_identifier, f"{test_identifier}_comparison.png")
 
     output_directory = os.path.dirname(output_path)
     if output_directory:
@@ -178,10 +226,10 @@ def generate_sweep_plot(test_identifier: str, algorithms: list[str] | str | None
         for series in algorithm.get("series", []):
             x_values = np.asarray(series.get("x", []), dtype=float)
             y_values = np.asarray(series.get("y", []), dtype=float)
-            if x_values.size == 0 or y_values.size == 0:
+            if x_values.size == 0 or y_values.size == 0 or "mrad" in series.get("label", "").lower():
                 continue
 
-            label = algorithm["name"] if len(algorithm.get("series", [])) == 1 else f"{algorithm['name']} ({series.get('label', algorithm['name'])})"
+            label = algorithm["name"]
             plotted_y = y_values if test_identifier == "Star ID Histogram" else y_values * 100.0
             ax.plot(x_values, plotted_y, color=colors(index % 10), marker="o", linewidth=2, label=label)
             plotted = True
@@ -199,8 +247,17 @@ def generate_sweep_plot(test_identifier: str, algorithms: list[str] | str | None
     elif "Position" in test_identifier:
         ax.set_xlabel("Additive Gaussian noise on position (pixel)")
         ax.set_ylabel("Percentage of correctly identified stars")
+    elif "Flat Increment" in test_identifier:
+        ax.set_xlabel("Uniform increase in star magnitude (Mv)")
+        ax.set_ylabel("Percentage of correctly identified stars")
+    elif "Flat Decrement" in test_identifier:
+        ax.set_xlabel("Uniform decrease in star magnitude (Mv)")
+        ax.set_ylabel("Percentage of correctly identified stars")
     elif "Magnitude" in test_identifier:
-        ax.set_xlabel("Additive Gaussian noise on magnitude (mag)")
+        ax.set_xlabel("Increase in star magnitude (Mv)")
+        ax.set_ylabel("Percentage of correctly identified stars")
+    elif "Dropped Stars" in test_identifier:
+        ax.set_xlabel("Number of dropped stars")
         ax.set_ylabel("Percentage of correctly identified stars")
     else:
         ax.set_xlabel("Noise parameter")
@@ -215,7 +272,7 @@ def generate_sweep_plot(test_identifier: str, algorithms: list[str] | str | None
     return output_path
 
 
-def generate_sweep_report(test_identifier: str, algorithms: list[str] | str | None = None, base_dir: str = ".") -> dict:
+def generate_sweep_report(test_identifier: str, algorithms: list[str] | str | None = None, base_dir: str = DATA_DIR) -> dict:
     """Aggregate the saved sweep curves for one benchmark as a comparison report."""
     result = build_noise_curve_payload(test_identifier, algorithms=algorithms, base_dir=base_dir)
     summary_path = os.path.join(base_dir, test_identifier, "comparison_summary.json")
@@ -224,6 +281,16 @@ def generate_sweep_report(test_identifier: str, algorithms: list[str] | str | No
 
     plot_path = generate_sweep_plot(test_identifier, algorithms=algorithms, base_dir=base_dir, title=f"{test_identifier} comparison")
     result["plot_path"] = plot_path
+
+    data_folder = os.path.join(base_dir, test_identifier)
+
+    targets = os.listdir(data_folder)
+
+    for target in targets:
+        if target.endswith(".json") and target != "comparison_summary.json":
+            os.remove(os.path.join(data_folder, target))
+            
+
     with open(summary_path, "w", encoding="utf-8") as handle:
         json.dump(result, handle, indent=2, allow_nan=False)
     return result
@@ -241,6 +308,8 @@ def export_shared_batch(common_config: ConfigCommon, sweep_name: str, sweep_valu
         sweep_name,
         str(sweep_value),
     ]
+    if sweep_name == "false-stars":
+        export_cmd.extend(_region_args(common_config))
     result = subprocess.run(export_cmd, capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError("Sample export failed for sweep " + sweep_name + ": " + (result.stderr or result.stdout or "unknown error"))
@@ -249,15 +318,16 @@ def export_shared_batch(common_config: ConfigCommon, sweep_name: str, sweep_valu
 class SingleTest:  # Base class
     shared_batch_paths = {}
 
-    def __init__(self, common_list = [ConfigCommon()], dut_list = [ConfigDut()], record = True):
+    def __init__(self, common_list = [ConfigCommon()], dut_list = [ConfigDut()], record = True, force_rerun = False):
         os.makedirs("config", exist_ok=True)
         self.dut_list = copy.deepcopy(dut_list)
         self.common_list = copy.deepcopy(common_list)
+        self.force_rerun = force_rerun
         for common, dut in zip(self.common_list, self.dut_list):
             self.common = common
             self.dut = dut
             self.parameters()
-            if not self.exists(common, dut):
+            if self.force_rerun or not self.exists(common, dut):
                 self.configure(self.common, self.dut)
 
                 self.run(self.common, self.dut, record)
@@ -267,11 +337,31 @@ class SingleTest:  # Base class
             self.plot()
 
     def external_sweep(self):
+        if "Dropped Stars" in self.common.test_identifier:
+            return "dropped-stars", int(self.common.sp_dropped_stars)
         if self.common.sp_false_stars > 0 or "False Stars" in self.common.test_identifier:
             return "false-stars", float(int(self.common.sp_false_stars))
         if self.common.sp_mag_std_dev > 0 or "Magnitude" in self.common.test_identifier:
             return "magnitude", float(self.common.sp_mag_std_dev)
         return "position", float(self.common.sp_position_std_dev)
+
+    def shared_batch_for_value(self, common_config, sweep_name, sweep_value):
+        region_value = common_config.sp_false_star_region if sweep_name == "false-stars" else None
+        batch_key = (common_config.test_identifier, sweep_name, sweep_value, region_value)
+        export_path = self.shared_batch_paths.get(batch_key)
+        if export_path is not None and os.path.isfile(export_path):
+            return export_path
+
+        region_name = next(
+            (name for name, value in FALSE_STAR_REGIONS.items() if value == region_value),
+            "anywhere",
+        )
+        export_path = shared_batch_path(
+            common_config.test_identifier, sweep_name, sweep_value, region_name
+        )
+        export_path = export_shared_batch(common_config, sweep_name, sweep_value, export_path)
+        self.shared_batch_paths[batch_key] = export_path
+        return export_path
 
     def run_external_worker(self, common_config, dut_config):
         if dut_config.dut_name not in {"STAR_ID_MPA", "STAR_ID_TRIANGLE"}:
@@ -284,12 +374,7 @@ class SingleTest:  # Base class
         sweep_name, sweep_value = self.external_sweep()
         output_directory = os.path.join("data", common_config.test_identifier)
         os.makedirs(output_directory, exist_ok=True)
-        batch_key = (common_config.test_identifier, sweep_name, sweep_value)
-        export_path = self.shared_batch_paths.get(batch_key)
-        if export_path is None:
-            export_path = shared_batch_path(common_config.test_identifier, sweep_name, sweep_value)
-            export_path = export_shared_batch(common_config, sweep_name, sweep_value, export_path)
-            self.shared_batch_paths[batch_key] = export_path
+        export_path = self.shared_batch_for_value(common_config, sweep_name, sweep_value)
         batch = read_batch(export_path)
         sample_rows = []
 
@@ -306,6 +391,8 @@ class SingleTest:  # Base class
                     "magnitude_tolerance": dut_config.mpa_magnitude_tolerance,
                 },
             }
+            if "dropped_stars" in sample:
+                payload["dropped_stars"] = sample["dropped_stars"]
             payload_path_obj = open(payload_path, "w", encoding="utf-8")
             payload_path_obj.write(json.dumps(payload, separators=(",", ":"), allow_nan=False))
             payload_path_obj.close()
@@ -348,6 +435,29 @@ class SingleTest:  # Base class
         print("Running test: " + common_config.test_identifier + " for DUT: " + dut_config.dut_identifier)
         if dut_config.dut_name in {"STAR_ID_MPA", "STAR_ID_TRIANGLE"}:
             self.run_external_worker(common_config, dut_config)
+            return
+
+        if dut_config.dut_name == "STAR_ID_GRID" and common_config.test_identifier in {
+            "Star ID Position",
+            "Star ID Magnitude",
+            "Star ID Magnitude Flat Increment",
+            "Star ID Magnitude Flat Decrement",
+            "Star ID False Stars (anywhere)",
+            "Star ID False Stars (center)",
+            "Star ID False Stars (periphery)",
+            "Star ID Dropped Stars",
+        }:
+            sweep_name, sweep_value = self.external_sweep()
+            batch_path = self.shared_batch_for_value(common_config, sweep_name, sweep_value)
+            output_directory = os.path.join("data", common_config.test_identifier)
+            os.makedirs(output_directory, exist_ok=True)
+            output_path = os.path.join(output_directory, dut_config.dut_identifier + "_samples.tsv")
+            command = ["bin/verification_platform", "--run-identification-batch", batch_path, output_path]
+            result = subprocess.run(command, capture_output=True, text=True)
+            if result.returncode != 0:
+                raise RuntimeError("Grid batch replay failed: " + (result.stderr or result.stdout or "unknown error"))
+            self.data = np.genfromtxt(output_path, comments="%", delimiter="\t")
+            self.data = np.atleast_2d(self.data)
             return
 
         self.test_sel = test_t[common_config.test_name]
@@ -468,11 +578,28 @@ class TestStarIdPosition(MultipleStarIdTests):
         self.common.generate_yml("config/common.yml")
 
 class TestStarIdMagnitude(MultipleStarIdTests):
+    def __init__(self, *args, flat=False, direction=1, **kwargs):
+        if direction not in (-1, 1):
+            raise ValueError("Magnitude direction must be 1 or -1.")
+        self.flat_magnitude = flat
+        self.magnitude_direction = direction
+        super().__init__(*args, **kwargs)
+
     def parameters(self):
+        flat_magnitude = getattr(self, "flat_magnitude", False)
+        magnitude_direction = getattr(self, "magnitude_direction", 1)
+        identifier = "Star ID Magnitude"
+        x_axis_name = "Additive Gaussian noise on magnitude (Mv)"
+        if flat_magnitude:
+            mode = "Increment" if magnitude_direction > 0 else "Decrement"
+            identifier += f" Flat {mode}"
+            x_axis_name = f"Flat magnitude {mode.lower()} (Mv)"
         self.configure_identification_test(
-            "Star ID Magnitude", "Additive Gaussian noise on magnitude (mag)")
+            identifier, x_axis_name)
+        self.common.sp_mag_flat = flat_magnitude
+        self.common.sp_mag_direction = magnitude_direction
         self.common.start = 0
-        self.common.end = 2
+        self.common.end = 1.25 if flat_magnitude else 2
         self.common.steps = 6
     def delta_update(self, value):
         self.common.sp_mag_std_dev = value
@@ -480,13 +607,30 @@ class TestStarIdMagnitude(MultipleStarIdTests):
 
 class TestStarIdFalseStars(MultipleStarIdTests):
     def parameters(self):
+        region_name = next(
+            (name for name, value in FALSE_STAR_REGIONS.items() if value == self.common.sp_false_star_region),
+            None,
+        )
+        if region_name is None:
+            raise ValueError("Unknown false-star region value: " + str(self.common.sp_false_star_region))
         self.configure_identification_test(
-            "Star ID False Stars", "False stars (% of real stars)")
+            false_stars_identifier(region_name), "False stars (% of real stars)")
         self.common.start = 0
         self.common.end = 25
         self.common.steps = 6
     def delta_update(self, value):
         self.common.sp_false_stars = int(value)
+        self.common.generate_yml("config/common.yml")
+
+class TestStarIdDroppedStars(MultipleStarIdTests):
+    def parameters(self):
+        self.configure_identification_test(
+            "Star ID Dropped Stars", "Number of dropped stars")
+        self.common.start = 0
+        self.common.end = 5
+        self.common.steps = 6
+    def delta_update(self, value):
+        self.common.sp_dropped_stars = int(value)
         self.common.generate_yml("config/common.yml")
 
 class TestStarTrackerPosition(MultipleTests):
@@ -538,10 +682,6 @@ class TestStarTrackerPositionRPR(MultipleTests):
         plt.savefig(directory_name + "/" + self.common_list[0].test_identifier + ".pdf")
         plt.show()
         plt.clf()
-        targets = os.listdir(directory_name)
-        for target in targets:
-            if target.endswith(".json"):
-                os.remove(os.path.join(directory_name, target))
 
 
 class TestStarTrackerMagnitude(MultipleTests):

@@ -15,7 +15,8 @@ bool begin_batch(std::ostream& output,
 bool write_sample(std::ostream& output,
                   const std_str::Sky& sky,
                   const std::string& sample_id,
-                  bool first_sample);
+                  bool first_sample,
+                  bool include_dropped_stars = false);
 bool end_batch(std::ostream& output);
 
 }

@@ -492,6 +492,7 @@ if __name__ == "__main__":
     new_pole_i_flag = 1 # initialise to 1
     pole_i = [[0, 0, 0], -1]
     pole_j = [[0, 0, 0], -1]
+    neighbours_i = []
     while chain_set == -1 and rep_count < Rp and i < len(stars) - 1:
         # pole = [position, id]      neighbours = [[position_i, id_i], [position_j, id_j]]
         if (new_pole_i_flag):

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 SCHEMA_VERSION = 1
-SWEEP_NAMES = {"position", "magnitude", "false-stars"}
+SWEEP_NAMES = {"position", "magnitude", "false-stars", "dropped-stars"}
 
 
 def _require(condition: bool, message: str) -> None:
@@ -70,7 +70,8 @@ def _star_record(value: Any, label: str, require_hip_id: bool) -> dict[str, Any]
     expected = {"source_index", "vector", "magnitude"}
     if require_hip_id:
         expected.add("hip_id")
-    _require(set(record) == expected, f"{label} must contain exactly: {', '.join(sorted(expected))}.")
+    allowed = expected | ({"centroid"} if not require_hip_id else set())
+    _require(expected.issubset(record) and set(record).issubset(allowed), f"{label} must contain exactly: {', '.join(sorted(expected))}, with optional centroid for observations.")
 
     output = {
         "source_index": _integer(record["source_index"], f"{label}.source_index"),
@@ -79,6 +80,13 @@ def _star_record(value: Any, label: str, require_hip_id: bool) -> dict[str, Any]
     }
     if require_hip_id:
         output["hip_id"] = _integer(record["hip_id"], f"{label}.hip_id")
+    if "centroid" in record:
+        centroid = record["centroid"]
+        _require(isinstance(centroid, (list, tuple)) and len(centroid) == 2, f"{label}.centroid must contain exactly 2 coordinates.")
+        output["centroid"] = [
+            _number(coordinate, f"{label}.centroid[{index}]")
+            for index, coordinate in enumerate(centroid)
+        ]
     return output
 
 
@@ -86,16 +94,21 @@ def validate_sample(value: Any) -> dict[str, Any]:
     """Validate and normalize a single generated test sample."""
     sample = _mapping(value, "sample")
     expected = {"schema_version", "sample_id", "sweep", "parameters", "observations", "truth_stars", "catalog"}
-    _require(set(sample) == expected, f"sample must contain exactly: {', '.join(sorted(expected))}.")
+    optional = {"dropped_stars"}
+    _require(expected.issubset(sample) and set(sample).issubset(expected | optional), f"sample must contain exactly: {', '.join(sorted(expected))}, with optional dropped_stars metadata.")
     _require(sample["schema_version"] == SCHEMA_VERSION, f"Unsupported schema_version: {sample['schema_version']!r}.")
     _require(isinstance(sample["sample_id"], str) and bool(sample["sample_id"].strip()), "sample.sample_id must be a non-empty string.")
 
     sweep = _mapping(sample["sweep"], "sample.sweep")
     _require(set(sweep) == {"name", "value"}, "sample.sweep must contain exactly: name, value.")
     _require(sweep["name"] in SWEEP_NAMES, f"Unsupported sweep name: {sweep['name']!r}.")
-    sweep_value = _number(sweep["value"], "sample.sweep.value")
-    if sweep["name"] == "false-stars":
-        _integer(sweep["value"], "sample.sweep.value")
+
+    if sweep["name"] in {"false-stars", "dropped-stars"}:
+        sweep_value = _integer(sweep["value"], "sample.sweep.value")
+        if sweep["name"] == "dropped-stars":
+            _require(sweep_value <= 5, "sample.sweep.value for dropped-stars must be <= 5.")
+    else:
+        sweep_value = _number(sweep["value"], "sample.sweep.value")
 
     parameters = _mapping(sample["parameters"], "sample.parameters")
     normalized_parameters = _json_value(parameters, "sample.parameters")
@@ -129,7 +142,7 @@ def validate_sample(value: Any) -> dict[str, Any]:
     catalog_ids = [item["hip_id"] for item in catalog]
     _require(len(catalog_ids) == len(set(catalog_ids)), "sample.catalog contains duplicate hip_id values.")
 
-    return {
+    result = {
         "schema_version": SCHEMA_VERSION,
         "sample_id": sample["sample_id"],
         "sweep": {"name": sweep["name"], "value": sweep_value},
@@ -138,6 +151,9 @@ def validate_sample(value: Any) -> dict[str, Any]:
         "truth_stars": truth_stars,
         "catalog": catalog,
     }
+    if "dropped_stars" in sample:
+        result["dropped_stars"] = _integer(sample["dropped_stars"], "sample.dropped_stars")
+    return result
 
 
 def validate_predictions(sample_value: Any, prediction_value: Any) -> dict[str, Any]:
@@ -184,15 +200,16 @@ def score_predictions(sample_value: Any, prediction_value: Any) -> dict[str, Any
     validated = validate_predictions(sample_value, prediction_value)
     truth_by_source = {star["source_index"]: star["hip_id"] for star in sample["truth_stars"]}
 
-    correct = 0
-    identified = 0
+    correct = identified = total = 0
     for item in validated["predictions"]:
-        if item["hip_id"] is not None:
+        hip_id = item["hip_id"]
+        if hip_id is not None:
             identified += 1
-        if truth_by_source.get(item["source_index"]) == item["hip_id"]:
-            correct += 1
+        if item["source_index"] in truth_by_source:
+            total += 1
+            if hip_id is not None and hip_id == truth_by_source[item["source_index"]]:
+                correct += 1
 
-    total = len(sample["observations"])
     false_positive = identified - correct
     result = {
         "sample_id": sample["sample_id"],
@@ -253,7 +270,9 @@ def validate_batch(value: Any) -> dict[str, Any]:
     normalized_samples = []
     for index, item in enumerate(batch["samples"]):
         sample_record = _mapping(item, f"batch.samples[{index}]")
-        _require(set(sample_record) == {"sample_id", "observations", "truth_stars"}, f"batch.samples[{index}] must contain exactly: sample_id, observations, truth_stars.")
+        required_sample_keys = {"sample_id", "observations", "truth_stars"}
+        allowed_sample_keys = required_sample_keys | {"dropped_stars"}
+        _require(required_sample_keys.issubset(sample_record) and set(sample_record).issubset(allowed_sample_keys), f"batch.samples[{index}] must contain sample_id, observations, truth_stars, and optionally dropped_stars.")
         sample_id = sample_record["sample_id"]
         _require(isinstance(sample_id, str) and bool(sample_id.strip()), f"batch.samples[{index}].sample_id must be a non-empty string.")
         _require(isinstance(sample_record["observations"], list), f"batch.samples[{index}].observations must be an array.")
@@ -271,11 +290,14 @@ def validate_batch(value: Any) -> dict[str, Any]:
         _require(len(observation_indices) == len(set(observation_indices)), f"batch.samples[{index}].observations contains duplicate source_index values.")
         _require(len(truth_indices) == len(set(truth_indices)), f"batch.samples[{index}].truth_stars contains duplicate source_index values.")
         sample_ids.append(sample_id)
-        normalized_samples.append({
+        normalized_record = {
             "sample_id": sample_id,
             "observations": observations,
             "truth_stars": truth_stars,
-        })
+        }
+        if "dropped_stars" in sample_record:
+            normalized_record["dropped_stars"] = _integer(sample_record["dropped_stars"], f"batch.samples[{index}].dropped_stars")
+        normalized_samples.append(normalized_record)
     _require(len(sample_ids) == len(set(sample_ids)), "batch.samples contains duplicate sample_id values.")
 
     return {
@@ -300,6 +322,7 @@ def expand_batch(value: Any) -> list[dict[str, Any]]:
             "observations": item["observations"],
             "truth_stars": item["truth_stars"],
             "catalog": batch["catalog"],
+            **({"dropped_stars": item["dropped_stars"]} if "dropped_stars" in item else {}),
         })
         for item in batch["samples"]
     ]

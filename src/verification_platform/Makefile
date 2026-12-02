@@ -16,12 +16,18 @@ name = verification_platform
 
 src = $(shell find . -name "*.cpp")
 obj = $(src:.cpp=.o)
+dep = $(obj:.o=.d)
 
 ifndef BUILD_DIR
 	BUILD_DIR=.
 endif
 
 override CXXFLAGS += -I$(CURDIR)
+
+%.o: %.cpp
+	$(CXX) $(CXXFLAGS) -MMD -MP -c -o $@ $<
+
+-include $(dep)
 
 LDFLAGS =`pkg-config --libs opencv5` -lopenblas
 
@@ -30,4 +36,4 @@ $(name): $(obj)
 
 .PHONY: clean
 clean:
-	rm -f $(obj) $(BUILD_DIR)/$(name)
+	rm -f $(obj) $(dep) $(BUILD_DIR)/$(name)

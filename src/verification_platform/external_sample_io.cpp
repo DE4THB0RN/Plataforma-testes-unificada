@@ -34,6 +34,11 @@ void write_vector(std::ostream& output, const cv::Point3d& vector)
     output << '[' << vector.x << ',' << vector.y << ',' << vector.z << ']';
 }
 
+void write_centroid(std::ostream& output, const cv::Point2d& centroid)
+{
+    output << '[' << centroid.x << ',' << centroid.y << ']';
+}
+
 void write_star(std::ostream& output, const std_str::Star& star, bool include_id)
 {
     output << "{\"source_index\":" << star.source_index;
@@ -41,6 +46,10 @@ void write_star(std::ostream& output, const std_str::Star& star, bool include_id
         output << ",\"hip_id\":" << star.id;
     output << ",\"vector\":";
     write_vector(output, include_id ? star.uv_camera : star.uv_inertial);
+    if (!include_id) {
+        output << ",\"centroid\":";
+        write_centroid(output, star.centroid);
+    }
     output << ",\"magnitude\":" << star.mag << '}';
 }
 
@@ -76,6 +85,11 @@ void write_parameters(std::ostream& output, const ssim::Configuration& config)
            << "\"sp_focus_std_dev\":" << config.simulator_parameters.focus_std_dev << ','
            << "\"sp_focus_dc\":" << config.simulator_parameters.focus_dc << ','
            << "\"sp_false_stars\":" << config.simulator_parameters.false_stars << ','
+           << "\"sp_dropped_stars\":" << config.simulator_parameters.dropped_stars << ','
+           << "\"sp_false_star_region\":"
+           << static_cast<int>(config.simulator_parameters.false_star_region) << ','
+           << "\"sp_false_star_region_size\":"
+           << config.simulator_parameters.false_star_region_size << ','
            << "\"sp_generate_image\":"
            << (config.simulator_parameters.build_image ? "true" : "false") << ','
            << "\"cp_hipparcos_filename\":";
@@ -113,7 +127,7 @@ bool begin_batch(std::ostream& output,
     output << ",\"sweep\":{\"name\":";
     write_string(output, sweep_name);
     output << ",\"value\":";
-    if (sweep_name == "false-stars")
+    if (sweep_name == "false-stars" || sweep_name == "dropped-stars")
         output << static_cast<int>(sweep_value);
     else
         output << sweep_value;
@@ -128,12 +142,15 @@ bool begin_batch(std::ostream& output,
 bool write_sample(std::ostream& output,
                   const std_str::Sky& sky,
                   const std::string& sample_id,
-                  bool first_sample)
+                  bool first_sample,
+                  bool include_dropped_stars)
 {
     if (!first_sample)
         output << ',';
     output << "{\"sample_id\":";
     write_string(output, sample_id);
+    if (include_dropped_stars)
+        output << ",\"dropped_stars\":" << sky.dropped_stars;
     output << ",\"observations\":[";
     for (size_t index = 0; index < sky.stars.size(); ++index) {
         if (index)

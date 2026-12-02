@@ -15,74 +15,82 @@
 #ifndef STRUCTURES_SSIM_H
 #define STRUCTURES_SSIM_H
 
-#include <string>
-#include <vector>
-#include <opencv2/core.hpp>
+#include "star_simulator/star_region.h"
 #include <boost/qvm/all.hpp>
+#include <opencv2/core.hpp>
+#include <string>
 
-namespace ssim{
+namespace ssim {
 
 struct CatalogParameters {
-    std::string hipparcos;
-    std::string hipparcos2;
-    int hipparcos_size;
-    int epoch;
+  std::string hipparcos;
+  std::string hipparcos2;
+  int hipparcos_size;
+  int epoch;
 };
 
 struct OpticalParameters {
-    cv::Point2i resolution;
-    cv::Point2d pixel_size;
-    cv::Point2d sensor_size;
-    double      focus;
-    cv::Point2i center;
-    double      max_mag;
+  cv::Point2i resolution;
+  cv::Point2d pixel_size;
+  cv::Point2d sensor_size;
+  double focus;
+  cv::Point2i center;
+  double max_mag;
 };
 
-struct SimulatorParameters{
-    double psf_B;
-    double psf_C;
-    double psf_sigma;
-    double psf_roi;
-    double position_std_dev;
-    double mag_std_dev;
-    double background_std_dev;
-    double background_dc;
-    double focus_std_dev;
-    double focus_dc;
-    int    false_stars;
-    bool   build_image;
+struct SimulatorParameters {
+  double psf_B;
+  double psf_C;
+  double psf_sigma;
+  double psf_roi;
+  double position_std_dev;
+  double mag_std_dev;
+  bool mag_flat = false;
+  int mag_direction = 1;
+  double background_std_dev;
+  double background_dc;
+  double focus_std_dev;
+  double focus_dc;
+  int false_stars;
+  int dropped_stars = 0;
+  bool build_image;
+  double false_star_region_size;
+  FalseStarRegion false_star_region;
 };
 
 struct Configuration {
-    CatalogParameters catalog_parameters;
-    OpticalParameters optical_parameters;
-    SimulatorParameters simulator_parameters;
+  CatalogParameters catalog_parameters;
+  OpticalParameters optical_parameters;
+  SimulatorParameters simulator_parameters;
 };
 
-struct Hip{
-    // Catalog entry (hipparcos)
-    double Vmag;
-    int    Proxy;
-    int    VarFlag;
+struct Hip {
+  // Catalog entry (hipparcos)
+  double Vmag;
+  int Proxy;
+  int VarFlag;
 };
 
-struct Hip2{
-    // Catalog entry (hipparcos 2)
-    int    HIP;
-    double RArad;
-    double DErad;
-    double pmRA;
-    double pmDE;
+struct Hip2 {
+  // Catalog entry (hipparcos 2)
+  int HIP;
+  double RArad;
+  double DErad;
+  double pmRA;
+  double pmDE;
 };
 
 struct DB {
-    // Database entry
-    int    id;                             // star id from Hipparcos-2
-    double mag;                            // star magnitude
-    boost::qvm::vec<double,3> centroid;    // star centroid in camera coordinates (px)
-    boost::qvm::vec<double,3> uv_camera;   // star unit vector in camera coordinates
-    boost::qvm::vec<double,3> uv_inertial; // star unit vector in inertial coordinates
+  // Database entry
+  int id;     // star id from Hipparcos-2
+  double mag; // star magnitude
+  boost::qvm::vec<double, 3>
+      centroid; // star centroid in camera coordinates (px)
+  boost::qvm::vec<double, 3>
+      uv_camera; // star unit vector in camera coordinates
+  boost::qvm::vec<double, 3>
+      uv_inertial; // star unit vector in inertial coordinates
 };
 
-}
+} // namespace ssim
 #endif // STRUCTURES_SSIM_H

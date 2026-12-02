@@ -168,6 +168,7 @@ def ksearch(kvec, xin, d_thresh, d_cat, m, q):
     # Searches the catalog using interpolation technique
     # Reference: "k-vector range searching techniques", by D. Mortari and B. Neta
     import numpy as np
+    xin = float(np.squeeze(xin))
     ya = xin - d_thresh  # lower limit of search range
     yb = xin + d_thresh  # upper limit of search range
 

@@ -49,12 +49,17 @@ class ConfigCommon:
     sp_psf_roi            :float = 10
     sp_position_std_dev   :float = 0
     sp_mag_std_dev        :float = 0
+    sp_mag_flat           :bool = False
+    sp_mag_direction      :int = 1
     sp_background_std_dev :float = 0
     sp_background_dc      :float = 0
     sp_focus_std_dev      :float = 0
     sp_focus_dc           :float = 0
     sp_false_stars        :int = 0
+    sp_dropped_stars      :int = 0
     sp_generate_image     :int = 1
+    sp_false_star_region  :int = 0
+    sp_false_star_region_size: float = 0.7071067811865476
 
     # Catalog parameters
     cp_hipparcos_filename  :str = "hipparcos/hip_main.dat"
@@ -96,11 +101,16 @@ class ConfigCommon:
         fs.write("sp_psf_roi", self.sp_psf_roi)
         fs.write("sp_position_std_dev", self.sp_position_std_dev)
         fs.write("sp_mag_std_dev", self.sp_mag_std_dev)
+        fs.write("sp_mag_flat", self.sp_mag_flat)
+        fs.write("sp_mag_direction", self.sp_mag_direction)
         fs.write("sp_background_std_dev", self.sp_background_std_dev)
         fs.write("sp_background_dc", self.sp_background_dc)
         fs.write("sp_focus_std_dev", self.sp_focus_std_dev * 1e-3)
         fs.write("sp_focus_dc", self.sp_focus_dc * 1e-3)
         fs.write("sp_false_stars", self.sp_false_stars)
+        fs.write("sp_dropped_stars", self.sp_dropped_stars)
+        fs.write("sp_false_star_region", self.sp_false_star_region)
+        fs.write("sp_false_star_region_size", self.sp_false_star_region_size)
         fs.write("sp_generate_image", self.sp_generate_image)
 
         # Write catalog parameters
